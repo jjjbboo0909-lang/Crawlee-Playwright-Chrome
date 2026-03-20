@@ -1,0 +1,77 @@
+import { Actor } from 'apify';
+import { PlaywrightCrawler } from 'crawlee';
+
+await Actor.init();
+
+const input = await Actor.getInput();
+
+const queries = input.searchQueries || [
+    "barber Marietta GA",
+    "auto repair Woodstock GA",
+    "plumber Roswell GA"
+];
+
+const crawler = new PlaywrightCrawler({
+    headless: true,
+    maxRequestsPerCrawl: 20,
+
+    async requestHandler({ page, request }) {
+        console.log(`Searching: ${request.url}`);
+
+        await page.waitForTimeout(5000);
+
+        const scrollable = await page.$('div[role="feed"]');
+
+        for (let i = 0; i < 8; i++) {
+            await scrollable.evaluate(el => el.scrollBy(0, 1000));
+            await page.waitForTimeout(2000);
+        }
+
+        const listings = await page.$$('[role="article"]');
+
+        for (const listing of listings) {
+            try {
+                const name = await listing.$eval('.fontHeadlineSmall', el => el.innerText).catch(() => null);
+
+                const ratingText = await listing.$eval('[role="img"]', el => el.getAttribute('aria-label')).catch(() => null);
+
+                const reviewText = await listing.$eval('.fontBodySmall', el => el.innerText).catch(() => null);
+
+                const hasWebsite = await listing.$('a[data-value="Website"]') !== null;
+
+                let rating = 0;
+                if (ratingText) {
+                    rating = parseFloat(ratingText.split(' ')[0]) || 0;
+                }
+
+                let reviewsCount = 0;
+                if (reviewText) {
+                    const match = reviewText.match(/\d+/g);
+                    if (match) reviewsCount = parseInt(match.join(''));
+                }
+
+                if (!hasWebsite && rating >= 4.2 && reviewsCount >= 15) {
+                    await Actor.pushData({
+                        name,
+                        rating,
+                        reviewsCount,
+                        hasWebsite,
+                        searchQuery: request.userData.query
+                    });
+                }
+
+            } catch (err) {
+                console.log("Error:", err);
+            }
+        }
+    }
+});
+
+const startUrls = queries.map(q => ({
+    url: `https://www.google.com/maps/search/${encodeURIComponent(q)}`,
+    userData: { query: q }
+}));
+
+await crawler.run(startUrls);
+
+await Actor.exit();
